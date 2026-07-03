@@ -1,0 +1,23 @@
+{
+  "cases": 20,
+  "stream_completed": 17,
+  "failures": 20,
+  "first_token_lt_800": 0,
+  "first_token_lt_2000": 0,
+  "first_token_ge_2000": 17,
+  "first_token_avg": 6296.82,
+  "first_token_min": 3840,
+  "first_token_p50": 5006.0,
+  "first_token_p90": 7332.0,
+  "first_token_max": 20406,
+  "total_avg": 11963.12,
+  "total_p90": 15273.0,
+  "total_max": 24919,
+  "failure_reasons": {
+    "first_token>=2000ms": 17,
+    "dns_resolution": 2,
+    "stream_eval_failed": 2,
+    "incomplete_case": 1
+  },
+  "summary": {}
+}

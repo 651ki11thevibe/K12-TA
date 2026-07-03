@@ -1,0 +1,21 @@
+case_id,failed,failure_reasons,first_token_ms,total_ms,phase1_seconds,score,request_error
+121,True,first_token>=2000ms,10050,11377,,,
+122,True,first_token>=2000ms,4540,10860,,,
+123,True,first_token>=2000ms,4761,6781,,,
+124,True,first_token>=2000ms,4992,13322,,,
+125,True,first_token>=2000ms,3840,6408,,,
+126,True,first_token>=2000ms,4474,10785,,,
+127,True,first_token>=2000ms,4317,6112,,,
+128,True,first_token>=2000ms,5093,13089,,,
+129,True,first_token>=2000ms,7123,15255,,,
+130,True,dns_resolution;stream_eval_failed,,,,,"HTTPConnectionPool(host='inference-8ac141341d7318b73e52ee71e8a35c0e.darvin.svc.cluster.local', port=80): Max retries exceeded with url: /exam_generate (Caused by NewConnectionError('<urllib3.connection.HTTPConnection object at 0x7fb232536730>: Failed to establish a new connection: [Errno -3] Temporary failure in name resolution'))"
+131,True,dns_resolution;stream_eval_failed,,,,,"HTTPConnectionPool(host='inference-8ac141341d7318b73e52ee71e8a35c0e.darvin.svc.cluster.local', port=80): Max retries exceeded with url: /exam_generate (Caused by NewConnectionError('<urllib3.connection.HTTPConnection object at 0x7fb232536430>: Failed to establish a new connection: [Errno -3] Temporary failure in name resolution'))"
+132,True,first_token>=2000ms,20406,23595,,,
+133,True,first_token>=2000ms,5006,24919,,,
+134,True,first_token>=2000ms,5940,9024,,,
+135,True,first_token>=2000ms,7332,15273,,,
+136,True,first_token>=2000ms,4868,13024,,,
+137,True,first_token>=2000ms,5047,7272,,,
+138,True,first_token>=2000ms,5085,6307,,,
+139,True,first_token>=2000ms,4172,9970,,,
+140,True,incomplete_case,,,,,

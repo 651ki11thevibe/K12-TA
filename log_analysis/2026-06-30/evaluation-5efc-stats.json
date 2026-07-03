@@ -1,0 +1,36 @@
+{
+  "cases": 120,
+  "stream_completed": 120,
+  "failures": 78,
+  "first_token_lt_800": 2,
+  "first_token_lt_2000": 47,
+  "first_token_ge_2000": 73,
+  "first_token_avg": 3961.26,
+  "first_token_min": 693,
+  "first_token_p50": 2237.0,
+  "first_token_p90": 7791.0,
+  "first_token_max": 30040,
+  "total_avg": 16296.56,
+  "total_p90": 30884.0,
+  "total_max": 67110,
+  "failure_reasons": {
+    "first_token>=2000ms": 73,
+    "objective_score_zero": 5
+  },
+  "summary": {
+    "解答可用度": "0.0",
+    "回答平均分": "13.79",
+    "客观题答案平均分": "13.79",
+    "内容评分平均分": "0",
+    "平均首字返回时间": "3961.27",
+    "平均回答时间": "16296.57",
+    "失败率": "0.0",
+    "总case数": "120",
+    "成功case数": "42",
+    "失败case数": "78",
+    "客观题评分数": "47",
+    "主观题评分数": "0",
+    "评分参与数": "47",
+    "_score": "0.0"
+  }
+}
