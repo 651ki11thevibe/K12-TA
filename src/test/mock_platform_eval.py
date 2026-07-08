@@ -110,6 +110,27 @@ def parse_args() -> argparse.Namespace:
         help="Store full model output in cases.jsonl and failures.jsonl.",
     )
     parser.add_argument(
+        "--debug-failures",
+        action="store_true",
+        help=(
+            "After normal evaluation, call /debug/raw_generate for failed cases "
+            "and write failures_debug.jsonl with stage-level model outputs."
+        ),
+    )
+    parser.add_argument("--debug-endpoint", default="/debug/raw_generate")
+    parser.add_argument(
+        "--debug-failure-limit",
+        type=int,
+        default=0,
+        help="Limit debug calls for failed cases. 0 means all failures.",
+    )
+    parser.add_argument(
+        "--debug-text-limit",
+        type=int,
+        default=12000,
+        help="Max characters retained per raw model text field in failure debug output.",
+    )
+    parser.add_argument(
         "--container-name",
         help="Optional docker container name. If set, docker logs are copied after eval.",
     )
@@ -496,6 +517,228 @@ def evaluate_case(
     return record
 
 
+def truncate_text(value: Any, limit: int) -> Any:
+    if not isinstance(value, str):
+        return value
+    if limit <= 0 or len(value) <= limit:
+        return value
+    return value[:limit] + f"...<truncated {len(value) - limit} chars>"
+
+
+def compact_stage_text(value: Any, limit: int) -> Any:
+    if isinstance(value, dict):
+        return {key: compact_stage_text(item, limit) for key, item in value.items()}
+    if isinstance(value, list):
+        return [compact_stage_text(item, limit) for item in value]
+    return truncate_text(value, limit)
+
+
+def post_json_multipart(
+    args: argparse.Namespace,
+    parsed_url,
+    endpoint: str,
+    case: DatasetCase,
+) -> tuple[int, dict[str, Any] | None, str]:
+    conn = None
+    try:
+        body, boundary = multipart_body(case.case_id, case.image_path)
+        headers = {
+            "Accept": "application/json",
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "Content-Length": str(len(body)),
+        }
+        conn = http_connection(parsed_url, timeout=args.request_timeout)
+        conn.request(
+            "POST",
+            request_path(parsed_url, endpoint),
+            body=body,
+            headers=headers,
+        )
+        response = conn.getresponse()
+        status = response.status
+        raw_body = response.read().decode("utf-8", errors="replace")
+        try:
+            payload = json.loads(raw_body)
+        except json.JSONDecodeError:
+            return status, None, raw_body[:2000]
+        if isinstance(payload, dict):
+            return status, payload, ""
+        return status, None, f"debug response JSON is {type(payload).__name__}"
+    except Exception as exc:
+        return 0, None, str(exc)
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def summarize_harness_round(round_data: dict[str, Any], text_limit: int) -> dict[str, Any]:
+    parsed = round_data.get("parsed")
+    parsed = parsed if isinstance(parsed, dict) else {}
+    submit = parsed.get("submit_answer")
+    submit = submit if isinstance(submit, dict) else {}
+    tool_calls = parsed.get("tool_calls")
+    if not isinstance(tool_calls, list):
+        tool_calls = []
+    tool_intent = parsed.get("tool_intent")
+    tool_intent = tool_intent if isinstance(tool_intent, dict) else {}
+    return {
+        "round": round_data.get("round"),
+        "mode": round_data.get("mode"),
+        "raw_text": truncate_text(str(round_data.get("raw_text") or ""), text_limit),
+        "raw_chars": len(str(round_data.get("raw_text") or "")),
+        "parsed_keys": sorted(parsed.keys()),
+        "tool_intent": compact_stage_text(tool_intent, text_limit),
+        "tool_calls": compact_stage_text(tool_calls, text_limit),
+        "submit_answer": compact_stage_text(submit, text_limit),
+        "submitted_answer": submit.get("answer"),
+        "visible_item_count": submit.get("visible_item_count"),
+        "items_count": len(submit.get("items") or [])
+        if isinstance(submit.get("items"), list)
+        else None,
+    }
+
+
+def build_failure_debug_record(
+    failure_record: dict[str, Any],
+    case: DatasetCase,
+    debug_status: int,
+    debug_payload: dict[str, Any] | None,
+    debug_error: str,
+    text_limit: int,
+) -> dict[str, Any]:
+    base = {
+        "case_id": failure_record.get("case_id"),
+        "sample_id": failure_record.get("sample_id"),
+        "mode": failure_record.get("mode"),
+        "image": failure_record.get("image"),
+        "expected": failure_record.get("expected"),
+        "predicted_answer": failure_record.get("predicted_answer"),
+        "answer_score": failure_record.get("answer_score"),
+        "answer_correct": failure_record.get("answer_correct"),
+        "failure_reasons": failure_record.get("failure_reasons") or [],
+        "first_text_ms": failure_record.get("first_text_ms"),
+        "total_ms": failure_record.get("total_ms"),
+        "items": case.items,
+        "normal_output_preview": failure_record.get("output_preview"),
+    }
+    if debug_payload is None:
+        base["debug"] = {
+            "http_status": debug_status,
+            "error": debug_error,
+        }
+        return base
+
+    rounds = debug_payload.get("harness_rounds")
+    if not isinstance(rounds, list):
+        rounds = []
+    verifier_result = debug_payload.get("verifier_result")
+    verifier_result = verifier_result if isinstance(verifier_result, dict) else {}
+    answer_context = debug_payload.get("answer_context")
+    answer_context = answer_context if isinstance(answer_context, dict) else {}
+    parsed_result = debug_payload.get("parsed_result")
+    parsed_result = parsed_result if isinstance(parsed_result, dict) else {}
+
+    base["debug"] = {
+        "http_status": debug_status,
+        "pipeline_mode": debug_payload.get("pipeline_mode"),
+        "elapsed_ms": debug_payload.get("elapsed_ms") or debug_payload.get("total_ms"),
+        "stage_rounds": [
+            summarize_harness_round(round_data, text_limit)
+            for round_data in rounds
+            if isinstance(round_data, dict)
+        ],
+        "tool_intent": compact_stage_text(
+            debug_payload.get("tool_intent") or {},
+            text_limit,
+        ),
+        "tool_calls": compact_stage_text(
+            debug_payload.get("tool_calls") or [],
+            text_limit,
+        ),
+        "tool_results": compact_stage_text(
+            debug_payload.get("tool_results") or [],
+            text_limit,
+        ),
+        "submit_answer": compact_stage_text(
+            debug_payload.get("submit_answer") or {},
+            text_limit,
+        ),
+        "verifier_result": compact_stage_text(verifier_result, text_limit),
+        "reanswer_raw_text": truncate_text(
+            str(debug_payload.get("reanswer_raw_text") or ""),
+            text_limit,
+        ),
+        "reanswer_result": compact_stage_text(
+            debug_payload.get("reanswer_result") or {},
+            text_limit,
+        ),
+        "answer_context": compact_stage_text(answer_context, text_limit),
+        "solution_raw_text": truncate_text(
+            str(debug_payload.get("solution_raw_text") or ""),
+            text_limit,
+        ),
+        "solution_raw_chars": debug_payload.get("solution_raw_chars"),
+        "ref_raw_text": truncate_text(
+            str(debug_payload.get("ref_raw_text") or ""),
+            text_limit,
+        ),
+        "ref_raw_chars": debug_payload.get("ref_raw_chars"),
+        "parsed_result": compact_stage_text(parsed_result, text_limit),
+        "guard_reasons": debug_payload.get("guard_reasons") or [],
+    }
+    return base
+
+
+def debug_failed_cases(
+    args: argparse.Namespace,
+    parsed_url,
+    cases_by_id: dict[str, DatasetCase],
+    failures: list[dict[str, Any]],
+    logger: RunLogger,
+) -> list[dict[str, Any]]:
+    if not args.debug_failures or not failures:
+        return []
+    selected = failures
+    if args.debug_failure_limit > 0:
+        selected = failures[: args.debug_failure_limit]
+    logger.info(
+        f"开始采集失败样本分阶段 debug: count={len(selected)} endpoint={args.debug_endpoint}"
+    )
+    debug_records: list[dict[str, Any]] = []
+    for index, failure in enumerate(selected, start=1):
+        case_id = str(failure.get("case_id") or "")
+        case = cases_by_id.get(case_id)
+        if case is None:
+            debug_records.append(
+                {
+                    "case_id": case_id,
+                    "failure_reasons": failure.get("failure_reasons") or [],
+                    "debug": {"http_status": 0, "error": "case not found in manifest"},
+                }
+            )
+            continue
+        logger.info(
+            f"debug failure case_id={case.case_id} ({index}/{len(selected)})"
+        )
+        status, payload, error = post_json_multipart(
+            args,
+            parsed_url,
+            args.debug_endpoint,
+            case,
+        )
+        debug_records.append(
+            build_failure_debug_record(
+                failure,
+                case,
+                status,
+                payload,
+                error,
+                args.debug_text_limit,
+            )
+        )
+    return debug_records
+
+
 def write_jsonl(path: Path, records: list[dict[str, Any]]) -> None:
     with path.open("w", encoding="utf-8") as handle:
         for record in records:
@@ -689,10 +932,20 @@ def main() -> int:
 
         summary = summarize(records, args)
         failures = [record for record in records if record.get("failure_reasons")]
+        cases_by_id = {case.case_id: case for case in cases}
+        failure_debug_records = debug_failed_cases(
+            args,
+            parsed_url,
+            cases_by_id,
+            failures,
+            logger,
+        )
 
         write_jsonl(args.output_dir / "cases.jsonl", records)
         write_cases_csv(args.output_dir / "cases.csv", records)
         write_jsonl(args.output_dir / "failures.jsonl", failures)
+        if failure_debug_records:
+            write_jsonl(args.output_dir / "failures_debug.jsonl", failure_debug_records)
         (args.output_dir / "summary.json").write_text(
             json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
@@ -702,6 +955,10 @@ def main() -> int:
         logger.info(json.dumps(summary, ensure_ascii=False))
         logger.info(f"cases_csv={args.output_dir / 'cases.csv'}")
         logger.info(f"failures_jsonl={args.output_dir / 'failures.jsonl'}")
+        if failure_debug_records:
+            logger.info(
+                f"failures_debug_jsonl={args.output_dir / 'failures_debug.jsonl'}"
+            )
         logger.info(f"summary_json={args.output_dir / 'summary.json'}")
 
         if args.container_name:

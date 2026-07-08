@@ -39,16 +39,10 @@ REPETITION_PENALTY = _env_float("REPETITION_PENALTY", 1.0)
 ENABLE_THINKING = _env_bool("ENABLE_THINKING", False)
 
 # Stage-specific generation parameters.
-# extractor: structured vision parsing, keep deterministic.
-# resolver: answer-first generation, prioritize correctness and format stability.
-# solution/ref: downstream text generation, allow a little more diversity.
-EXTRACTOR_TEMPERATURE = _env_float("EXTRACTOR_TEMPERATURE", 0.0)
-EXTRACTOR_TOP_P = _env_float("EXTRACTOR_TOP_P", 0.8)
-RESOLVER_TEMPERATURE = _env_float("RESOLVER_TEMPERATURE", 0.0)
-RESOLVER_TOP_P = _env_float("RESOLVER_TOP_P", 0.8)
+# solution/ref are downstream text generation stages after answer verification.
 SOLUTION_TEMPERATURE = _env_float("SOLUTION_TEMPERATURE", 0.1)
 SOLUTION_TOP_P = _env_float("SOLUTION_TOP_P", 0.85)
-REF_TEMPERATURE = _env_float("REF_TEMPERATURE", 0.3)
+REF_TEMPERATURE = _env_float("REF_TEMPERATURE", 1.0)
 REF_TOP_P = _env_float("REF_TOP_P", 0.9)
 
 # Image preprocessing limits before sending images to vLLM.
@@ -57,12 +51,20 @@ MAX_IMAGE_SIDE = _env_int("MAX_IMAGE_SIDE", 1280)
 IMAGE_JPEG_QUALITY = _env_int("IMAGE_JPEG_QUALITY", 85)
 IMAGE_JPEG_OPTIMIZE = _env_bool("IMAGE_JPEG_OPTIMIZE", False)
 
-# Agent path: extractor -> optional tools -> answer resolver -> solution writer
-# -> ref generator.
-AGENT_EXTRACTOR_MAX_TOKENS = _env_int("AGENT_EXTRACTOR_MAX_TOKENS", 768)
+# Agent path: answer harness -> solution writer -> ref generator.
 AGENT_FINAL_MAX_TOKENS = _env_int("AGENT_FINAL_MAX_TOKENS", 768)
-AGENT_REF_MAX_TOKENS = _env_int("AGENT_REF_MAX_TOKENS", 256)
+AGENT_REF_MAX_TOKENS = _env_int("AGENT_REF_MAX_TOKENS", 768)
 AGENT_MAX_TOOL_REQUESTS = _env_int("AGENT_MAX_TOOL_REQUESTS", 8)
+
+# Answer harness: vision answer -> optional tools -> submit_answer -> verifier.
+ANSWER_HARNESS_MAX_TOKENS = _env_int("ANSWER_HARNESS_MAX_TOKENS", 1024)
+ANSWER_HARNESS_REANSWER_MAX_TOKENS = _env_int(
+    "ANSWER_HARNESS_REANSWER_MAX_TOKENS",
+    512,
+)
+ANSWER_HARNESS_MAX_TOOL_ROUNDS = _env_int("ANSWER_HARNESS_MAX_TOOL_ROUNDS", 2)
+ANSWER_HARNESS_TEMPERATURE = _env_float("ANSWER_HARNESS_TEMPERATURE", 0.1)
+ANSWER_HARNESS_TOP_P = _env_float("ANSWER_HARNESS_TOP_P", 0.8)
 
 # Local-only diagnostics. Keep disabled in leaderboard submissions.
 ENABLE_RAW_DEBUG = _env_bool("ENABLE_RAW_DEBUG", False)

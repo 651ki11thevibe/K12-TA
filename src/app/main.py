@@ -11,8 +11,8 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.agent.guard import parse_and_guard
 from app.agent.solver import (
-    run_decoupled_ref_debug_pipeline,
-    stream_decoupled_ref_pipeline,
+    run_harness_debug_pipeline,
+    stream_harness_pipeline,
 )
 from app.answer_norm import normalize_answer
 from app.config import (
@@ -190,7 +190,7 @@ async def exam_generate(
             if not image_bytes:
                 raise ValueError("empty question image")
 
-            async for event in stream_decoupled_ref_pipeline(
+            async for event in stream_harness_pipeline(
                 image_bytes,
                 case_id=case_id,
                 trace_start=started,
@@ -207,8 +207,6 @@ async def exam_generate(
                 ):
                     continue
                 value = field_value(field, event.get("value", ""))
-                if field == "answer" and not value.strip():
-                    continue
                 committed[field] = value
                 chunk = field_chunk(field, value)
                 raw_parts.append(chunk)
@@ -219,7 +217,7 @@ async def exam_generate(
                     field=field,
                     value_chars=len(value),
                     raw_chars=sum(len(part) for part in raw_parts),
-                    mode="decoupled_ref",
+                    mode="answer_harness",
                 )
                 mark_first_token()
                 yield pack_text(case_id, chunk)
@@ -313,7 +311,7 @@ async def debug_raw_generate(
         image_bytes = await question_image.read()
         if not image_bytes:
             raise ValueError("empty question image")
-        result = await run_decoupled_ref_debug_pipeline(
+        result = await run_harness_debug_pipeline(
             image_bytes,
             case_id=case_id,
             trace_start=started,

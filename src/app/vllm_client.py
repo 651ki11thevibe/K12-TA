@@ -4,8 +4,9 @@ import logging
 import math
 import time
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from io import BytesIO
-from typing import Optional
+from typing import Any, Optional, Union
 
 import httpx
 from PIL import Image, ImageOps
@@ -29,6 +30,72 @@ from app.config import (
 
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class PreparedImagePayload:
+    image_url: str
+    image_info: dict[str, Any]
+    image_b64_chars: int
+
+
+class PreparedImageCache:
+    """Request-scoped cache for a preprocessed image and its base64 payload."""
+
+    def __init__(self, image_bytes: bytes) -> None:
+        self.image_bytes = image_bytes
+        self._payloads: dict[float, PreparedImagePayload] = {}
+
+    @property
+    def input_bytes(self) -> int:
+        return len(self.image_bytes)
+
+    def get(
+        self,
+        *,
+        scale: float,
+        case_id: Optional[str] = None,
+        trace_start: Optional[float] = None,
+        attempt: int = 1,
+    ) -> PreparedImagePayload:
+        key = round(float(scale), 6)
+        cached = self._payloads.get(key)
+        if cached is not None:
+            _log_timing(
+                case_id,
+                "vllm_image_cache_hit",
+                trace_start,
+                attempt=attempt,
+                scale=scale,
+                input_bytes=self.input_bytes,
+                **cached.image_info,
+            )
+            return cached
+
+        prepare_started = time.perf_counter()
+        prepared_image, image_info = _prepare_image(
+            self.image_bytes,
+            max_pixels=max(1, int(MAX_IMAGE_PIXELS * scale)),
+            max_side=max(1, int(MAX_IMAGE_SIDE * math.sqrt(scale))),
+        )
+        image_b64 = base64.b64encode(prepared_image).decode("ascii")
+        payload = PreparedImagePayload(
+            image_url=f"data:image/jpeg;base64,{image_b64}",
+            image_info=image_info,
+            image_b64_chars=len(image_b64),
+        )
+        self._payloads[key] = payload
+        _log_timing(
+            case_id,
+            "vllm_image_prepared",
+            trace_start,
+            attempt=attempt,
+            scale=scale,
+            prepare_ms=(time.perf_counter() - prepare_started) * 1000,
+            input_bytes=self.input_bytes,
+            **image_info,
+        )
+        return payload
 
 
 def _log_timing(
@@ -107,8 +174,17 @@ def _sampling_payload(
     }
 
 
+ImageSource = Union[bytes, PreparedImageCache]
+
+
+def _as_image_cache(image_source: ImageSource) -> PreparedImageCache:
+    if isinstance(image_source, PreparedImageCache):
+        return image_source
+    return PreparedImageCache(image_source)
+
+
 def _build_image_payload(
-    image_bytes: bytes,
+    image_source: PreparedImageCache,
     scale: float,
     stream: bool,
     prompt: str,
@@ -121,23 +197,12 @@ def _build_image_payload(
     repetition_penalty: Optional[float] = None,
 ) -> dict:
     build_started = time.perf_counter()
-    prepared_image, image_info = _prepare_image(
-        image_bytes,
-        max_pixels=max(1, int(MAX_IMAGE_PIXELS * scale)),
-        max_side=max(1, int(MAX_IMAGE_SIDE * math.sqrt(scale))),
-    )
-    _log_timing(
-        case_id,
-        "vllm_image_prepared",
-        trace_start,
-        attempt=attempt,
+    prepared_payload = image_source.get(
         scale=scale,
-        prepare_ms=(time.perf_counter() - build_started) * 1000,
-        input_bytes=len(image_bytes),
-        **image_info,
+        case_id=case_id,
+        trace_start=trace_start,
+        attempt=attempt,
     )
-    image_b64 = base64.b64encode(prepared_image).decode("ascii")
-    image_url = f"data:image/jpeg;base64,{image_b64}"
     payload = {
         "model": MODEL_NAME,
         "messages": [
@@ -147,7 +212,7 @@ def _build_image_payload(
                     {"type": "text", "text": prompt},
                     {
                         "type": "image_url",
-                        "image_url": {"url": image_url},
+                        "image_url": {"url": prepared_payload.image_url},
                     },
                 ],
             }
@@ -168,7 +233,7 @@ def _build_image_payload(
         scale=scale,
         build_ms=(time.perf_counter() - build_started) * 1000,
         prompt_chars=len(prompt),
-        image_b64_chars=len(image_b64),
+        image_b64_chars=prepared_payload.image_b64_chars,
     )
     return payload
 
@@ -195,7 +260,7 @@ def _build_text_payload(
 
 
 async def _call_vllm_image_stream(
-    image_bytes: bytes,
+    image_source: ImageSource,
     prompt: str,
     case_id: Optional[str] = None,
     trace_start: Optional[float] = None,
@@ -205,11 +270,12 @@ async def _call_vllm_image_stream(
     repetition_penalty: Optional[float] = None,
 ) -> AsyncIterator[str]:
     """Yield text deltas from vLLM's OpenAI-compatible SSE response."""
+    prepared_source = _as_image_cache(image_source)
     async with httpx.AsyncClient(timeout=120.0) as client:
         retry_scales = (1.0, 0.6, 0.36)
         for attempt, scale in enumerate(retry_scales, start=1):
             payload = _build_image_payload(
-                image_bytes,
+                prepared_source,
                 scale=scale,
                 stream=True,
                 prompt=prompt,
@@ -325,7 +391,7 @@ async def _call_vllm_image_stream(
 
 
 async def call_vllm_image_once(
-    image_bytes: bytes,
+    image_source: ImageSource,
     prompt: str,
     case_id: Optional[str] = None,
     trace_start: Optional[float] = None,
@@ -336,7 +402,7 @@ async def call_vllm_image_once(
 ) -> str:
     chunks = []
     async for chunk in _call_vllm_image_stream(
-        image_bytes,
+        image_source,
         prompt=prompt,
         case_id=case_id,
         trace_start=trace_start,
